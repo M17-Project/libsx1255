@@ -565,20 +565,28 @@ void sx1255_set_tx_pll_bw(uint16_t bw_khz)
 void sx1255_enable_tx(bool enable)
 {
     uint8_t val = sx1255_read_reg(0x00);
-    
+
     if (enable)
     {
-        val |= (uint8_t)(1 << 2) | (1 << 3);
+        // TX front-end and PLL first, the PA driver only once the PLL is
+        // locked, so nothing is emitted while the PLL is still settling
+        val |= (uint8_t)(1 << 2);
+        sx1255_write_reg(0x00, val);
+
+        if (sx1255_wait_pll_lock(true, false, SX1255_PLL_LOCK_TIMEOUT_US) != 0)
+        {
+            fprintf(stderr, "sx1255_enable_tx: TX PLL not locked, PA driver left off\n");
+            return;
+        }
+
+        val |= (uint8_t)(1 << 3);
     }
     else
     {
         val &= (uint8_t)~((1 << 2) | (1 << 3));
     }
-    
-    sx1255_write_reg(0x00, val);
 
-    if (enable)
-        sx1255_wait_pll_lock(true, false, SX1255_PLL_LOCK_TIMEOUT_US);
+    sx1255_write_reg(0x00, val);
 }
 
 void sx1255_enable_tx_pa(bool enable)
