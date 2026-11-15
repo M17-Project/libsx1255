@@ -57,7 +57,7 @@ sx1255_cleanup();
 - `sx1255_set_tx_freq()` - Set TX frequency
 
 ### Configuration
-- `sx1255_set_rate()` - Set sample rate (125K/250K/500K)
+- `sx1255_set_rate()` - Set sample rate (125K/250K/500K) and the matching RX ADC, RX roofing and TX FIR-DAC filter bandwidths
 - `sx1255_set_lna_gain()` - Set LNA gain (0-48 dB)
 - `sx1255_set_pga_gain()` - Set PGA gain (0-30 dB)
 - `sx1255_set_dac_gain()` - Set DAC gain (-9/-6/-3/0 dB)

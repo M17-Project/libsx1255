@@ -227,32 +227,54 @@ int sx1255_set_tx_freq(uint32_t freq)
     return 0;
 }
 
+// The RX and TX filters follow the baseband bandwidth of the sample rate
+// (datasheet Rev 3.1, registers RXFE2 0x0D and TXFE4 0x0B):
+//
+//   rate      edge        rx_adc_bw        roofing filter    TX FIR-DAC
+//   125 kSa/s +-62.5 kHz  1 (BW<100 kHz)   500 kHz           64 taps, ~290 kHz
+//   250 kSa/s +-125 kHz   2 (100-200 kHz)  500 kHz           64 taps, ~290 kHz
+//   500 kSa/s +-250 kHz   5 (200-400 kHz)  500 kHz           40 taps, ~360 kHz
 int8_t sx1255_set_rate(sx1255_rate_t rate)
 {
     uint8_t n, div;
+    uint8_t adc_bw, pga_bw, dac_bw;
 
     switch (rate)
     {
-    case SX1255_RATE_125K:
-        n = 5;
-        div = 2;
-        break;
-
     case SX1255_RATE_250K:
         n = 4;
         div = 1;
+        adc_bw = 2;
+        pga_bw = 3;
+        dac_bw = 5;
         break;
 
     case SX1255_RATE_500K:
         n = 3;
         div = 0;
+        adc_bw = 5;
+        pga_bw = 3;
+        dac_bw = 2;
         break;
 
+    case SX1255_RATE_125K:
     default: // 125k
         n = 5;
         div = 2;
+        adc_bw = 1;
+        pga_bw = 3;
+        dac_bw = 5;
         break;
     }
+
+    // RX ADC bandwidth (bits 7-5) and analog roofing filter (bits 1-0),
+    // the ADC trim (bits 4-2) is kept
+    uint8_t rxfe2 = sx1255_read_reg(0x0D);
+    rxfe2 = (rxfe2 & 0x1C) | (uint8_t)(adc_bw << 5) | pga_bw;
+    sx1255_write_reg(0x0D, rxfe2);
+
+    // TX FIR-DAC taps: 24 + 8 * dac_bw
+    sx1255_write_reg(0x0B, dac_bw);
 
     // interpolation/decimation factor = mant * 3^m * 2^n
     sx1255_write_reg(0x13, (0 << 7) | (0 << 6) | (n << 3) | (1 << 2));
@@ -391,8 +413,9 @@ int sx1255_init(const char* spi_dev, const char* gpio_chip, int reset_pin)
         return -1;
     }
 
-    sx1255_write_reg(0x0D, (0x01 << 5) | (0x05 << 2) | 0x03);
-    sx1255_write_reg(0x0B, 5);
+    // the RX and TX filter bandwidths are set by sx1255_set_rate(), they
+    // depend on the sample rate (registers written here were lost anyway,
+    // callers reset the chip after init)
 
     return 0;
 }
