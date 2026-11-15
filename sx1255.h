@@ -11,6 +11,28 @@
 
 #define SX1255_MAX_SEQ_RW 16 // how many registers can be written to / read from in a sequence
 
+// PLL lock wait used by the frequency and path enable functions.
+// Datasheet Rev 3.1 worst case: crystal oscillator wake-up 500 us,
+// PLL wake-up 150 us. The timeout leaves a wide margin on top of that.
+#ifndef SX1255_PLL_LOCK_TIMEOUT_US
+#define SX1255_PLL_LOCK_TIMEOUT_US 5000U
+#endif
+#define SX1255_PLL_POLL_US 20U // interval between lock status reads
+
+// Manual reset, datasheet Rev 3.1 section 6.2.2: hold RESET high for more
+// than 100 us, then wait 5 ms before using the chip. Both values doubled or more.
+#ifndef SX1255_RESET_PULSE_US
+#define SX1255_RESET_PULSE_US 1000U
+#endif
+#ifndef SX1255_RESET_WAIT_US
+#define SX1255_RESET_WAIT_US 10000U
+#endif
+
+// Wait before reading the I2S status flag after a sample rate change
+#ifndef SX1255_RATE_SETTLE_US
+#define SX1255_RATE_SETTLE_US 10000U
+#endif
+
 // SX1255 sample rate options
 typedef enum
 {
@@ -58,6 +80,7 @@ void sx1255_enable_rf_loopback(bool enable);
 
 // Status functions
 void sx1255_get_pll_status(bool* tx_locked, bool* rx_locked);
+int sx1255_wait_pll_lock(bool tx, bool rx, uint32_t timeout_us); // 0 = locked, -1 = timeout
 uint8_t sx1255_get_chip_version(void);
 
 #endif // SX1255_H

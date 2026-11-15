@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <math.h>
 #include <errno.h>
+#include <time.h>
 #include <sys/ioctl.h>
 #include <linux/spi/spidev.h>
 #include <gpiod.h>
@@ -106,7 +107,6 @@ int sx1255_write_reg(uint8_t addr, uint8_t val)
         return -1;
     }
 
-    usleep(10000U);
     return 0;
 }
 
@@ -136,7 +136,6 @@ int sx1255_write_reg_seq(uint8_t start_addr, const uint8_t* inp_seq, uint8_t seq
         return -1;
     }
 
-    usleep(10000U);
     return 0;
 }
 
@@ -162,7 +161,6 @@ uint8_t sx1255_read_reg(uint8_t addr)
         return 0;
     }
 
-    usleep(10000U);
     return rx[1];
 }
 
@@ -192,7 +190,6 @@ int sx1255_read_reg_seq(uint8_t start_addr, uint8_t* out_seq, uint8_t seq_len)
         return -1;
     }
 
-    usleep(10000U);
     memcpy(out_seq, &rx[1], seq_len);
     return 0;
 }
@@ -206,14 +203,28 @@ int sx1255_set_rx_freq(uint32_t freq)
 {
     uint32_t val = sx1255_freq_to_reg(freq);
     uint8_t seq[3] = {(val >> 16) & 0xFF, (val >> 8) & 0xFF, val & 0xFF};
-    return sx1255_write_reg_seq(0x01, seq, 3);
+    if (sx1255_write_reg_seq(0x01, seq, 3) != 0)
+        return -1;
+
+    // wait for the new frequency only if the RX PLL is running
+    if (sx1255_read_reg(0x00) & (1 << 1))
+        return sx1255_wait_pll_lock(false, true, SX1255_PLL_LOCK_TIMEOUT_US);
+
+    return 0;
 }
 
 int sx1255_set_tx_freq(uint32_t freq)
 {
     uint32_t val = sx1255_freq_to_reg(freq);
     uint8_t seq[3] = {(val >> 16) & 0xFF, (val >> 8) & 0xFF, val & 0xFF};
-    return sx1255_write_reg_seq(0x04, seq, 3);
+    if (sx1255_write_reg_seq(0x04, seq, 3) != 0)
+        return -1;
+
+    // wait for the new frequency only if the TX PLL is running
+    if (sx1255_read_reg(0x00) & (1 << 2))
+        return sx1255_wait_pll_lock(true, false, SX1255_PLL_LOCK_TIMEOUT_US);
+
+    return 0;
 }
 
 int8_t sx1255_set_rate(sx1255_rate_t rate)
@@ -248,6 +259,10 @@ int8_t sx1255_set_rate(sx1255_rate_t rate)
 
     // mode B2, XTAL/CLK_OUT division factor=2^div
     sx1255_write_reg(0x12, (2 << 4) | div);
+
+    // The settling time of the I2S status flag is not specified in the
+    // datasheet. Keep the 10 ms the register functions used to add here.
+    usleep(SX1255_RATE_SETTLE_US);
 
     // return i2s status flag
     return (sx1255_read_reg(0x13) & (1 << 1)) >> 1;
@@ -386,10 +401,10 @@ int sx1255_reset(void)
 {
     if (rst(1) != 0)
         return -1;
-    usleep(100000U);
+    usleep(SX1255_RESET_PULSE_US);
     if (rst(0) != 0)
         return -1;
-    usleep(250000U);
+    usleep(SX1255_RESET_WAIT_US);
     return 0;
 }
 
@@ -561,6 +576,9 @@ void sx1255_enable_tx(bool enable)
     }
     
     sx1255_write_reg(0x00, val);
+
+    if (enable)
+        sx1255_wait_pll_lock(true, false, SX1255_PLL_LOCK_TIMEOUT_US);
 }
 
 void sx1255_enable_tx_pa(bool enable)
@@ -593,6 +611,9 @@ void sx1255_enable_tx_frontend(bool enable)
     }
     
     sx1255_write_reg(0x00, val);
+
+    if (enable)
+        sx1255_wait_pll_lock(true, false, SX1255_PLL_LOCK_TIMEOUT_US);
 }
 
 void sx1255_enable_rx(bool enable)
@@ -609,6 +630,9 @@ void sx1255_enable_rx(bool enable)
     }
     
     sx1255_write_reg(0x00, val);
+
+    if (enable)
+        sx1255_wait_pll_lock(false, true, SX1255_PLL_LOCK_TIMEOUT_US);
 }
 
 void sx1255_enable_rf_loopback(bool enable)
@@ -632,4 +656,29 @@ void sx1255_get_pll_status(bool* tx_locked, bool* rx_locked)
     uint8_t val = sx1255_read_reg(0x11);
     if (tx_locked) *tx_locked = (val & (1 << 0)) != 0;
     if (rx_locked) *rx_locked = (val & (1 << 1)) != 0;
+}
+
+int sx1255_wait_pll_lock(bool tx, bool rx, uint32_t timeout_us)
+{
+    if (fd < 0)
+        return -1;
+
+    struct timespec start, now;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+
+    while (1)
+    {
+        bool tx_locked = false, rx_locked = false;
+        sx1255_get_pll_status(&tx_locked, &rx_locked);
+        if ((!tx || tx_locked) && (!rx || rx_locked))
+            return 0;
+
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        int64_t elapsed_us = (int64_t)(now.tv_sec - start.tv_sec) * 1000000LL
+                           + (now.tv_nsec - start.tv_nsec) / 1000;
+        if (elapsed_us >= (int64_t)timeout_us)
+            return -1;
+
+        usleep(SX1255_PLL_POLL_US);
+    }
 }

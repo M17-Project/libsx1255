@@ -77,7 +77,25 @@ sx1255_cleanup();
 
 ### Status
 - `sx1255_get_pll_status()` - Get PLL lock status
+- `sx1255_wait_pll_lock()` - Wait for TX and/or RX PLL lock, with a timeout in microseconds
 - `sx1255_get_chip_version()` - Get chip version
+
+## Timing
+
+Register read and write functions do not add any delay. Waits happen only where
+the chip needs time to settle:
+
+- `sx1255_enable_rx(true)`, `sx1255_enable_tx(true)` and `sx1255_enable_tx_frontend(true)`
+  return once the corresponding PLL reports lock.
+- `sx1255_set_rx_freq()` and `sx1255_set_tx_freq()` wait for lock if that PLL is
+  running, and return -1 if it does not lock in time (for example, a frequency
+  outside the PLL range).
+- `sx1255_set_rate()` waits `SX1255_RATE_SETTLE_US` before reading the I2S status flag.
+- `sx1255_reset()` holds the reset line high for `SX1255_RESET_PULSE_US` (1 ms) and then
+  waits `SX1255_RESET_WAIT_US` (10 ms), per datasheet Rev 3.1 section 6.2.2.
+
+The lock timeout is `SX1255_PLL_LOCK_TIMEOUT_US` (5 ms by default) and can be
+overridden at compile time.
 
 ## Installation
 
