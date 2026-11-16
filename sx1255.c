@@ -27,16 +27,30 @@ static int rst_pin_offset = 22;
 static struct gpiod_chip *chip_v2 = NULL;
 static struct gpiod_line_request *rst_line_request = NULL;
 
-// Internal SPI initialization
+// true when sx1255_init() has opened the SPI device, prints an error otherwise
+// (errno is meaningless here, so no perror())
+static bool spi_ready(const char *fn)
+{
+    if (fd < 0)
+    {
+        fprintf(stderr, "%s: SX1255 not initialized\n", fn);
+        return false;
+    }
+    return true;
+}
+
+// Internal SPI initialization, leaves fd at -1 on failure
 static int spi_init(const char *dev)
 {
     int ret;
 
-    fd = open(dev, O_RDWR);
+    // O_CLOEXEC: programs using the library fork flowgraphs and other
+    // children, which must not inherit the SPI device
+    fd = open(dev, O_RDWR | O_CLOEXEC);
     if (fd < 0)
     {
         perror("Can't open SPI device");
-        return fd;
+        return -1;
     }
 
     ret = ioctl(fd, SPI_IOC_WR_MODE, &mode);
@@ -44,6 +58,7 @@ static int spi_init(const char *dev)
     {
         perror("Can't set SPI write mode");
         close(fd);
+        fd = -1;
         return -1;
     }
     ret = ioctl(fd, SPI_IOC_RD_MODE, &mode);
@@ -51,6 +66,7 @@ static int spi_init(const char *dev)
     {
         perror("Can't set SPI read mode");
         close(fd);
+        fd = -1;
         return -1;
     }
 
@@ -59,6 +75,7 @@ static int spi_init(const char *dev)
     {
         perror("Can't set SPI write bits per word");
         close(fd);
+        fd = -1;
         return -1;
     }
     ret = ioctl(fd, SPI_IOC_RD_BITS_PER_WORD, &bits);
@@ -66,6 +83,7 @@ static int spi_init(const char *dev)
     {
         perror("Can't set SPI read bits per word");
         close(fd);
+        fd = -1;
         return -1;
     }
 
@@ -74,6 +92,7 @@ static int spi_init(const char *dev)
     {
         perror("Can't set SPI write max speed");
         close(fd);
+        fd = -1;
         return -1;
     }
     ret = ioctl(fd, SPI_IOC_RD_MAX_SPEED_HZ, &speed);
@@ -81,6 +100,7 @@ static int spi_init(const char *dev)
     {
         perror("Can't set SPI read max speed");
         close(fd);
+        fd = -1;
         return -1;
     }
 
@@ -89,11 +109,8 @@ static int spi_init(const char *dev)
 
 int sx1255_write_reg(uint8_t addr, uint8_t val)
 {
-    if (fd < 0)
-    {
-        perror("sx1255_write_reg: open");
+    if (!spi_ready(__func__))
         return -1;
-    }
     uint8_t tx[2] = {addr | (1 << 7), val};
     struct spi_ioc_transfer tr = {
         .tx_buf = (unsigned long)tx,
@@ -117,11 +134,8 @@ int sx1255_write_reg_seq(uint8_t start_addr, const uint8_t* inp_seq, uint8_t seq
         fprintf(stderr, "sx1255_write_reg_seq: sequence too long (%u > %u)\n", seq_len, SX1255_MAX_SEQ_RW);
         return -1;
     }
-    if (fd < 0)
-    {
-        perror("sx1255_write_reg_seq: open");
+    if (!spi_ready(__func__))
         return -1;
-    }
     uint8_t tx[1 + SX1255_MAX_SEQ_RW] = {start_addr | (1 << 7)};
     memcpy(&tx[1], inp_seq, seq_len);
     struct spi_ioc_transfer tr = {
@@ -139,14 +153,11 @@ int sx1255_write_reg_seq(uint8_t start_addr, const uint8_t* inp_seq, uint8_t seq
     return 0;
 }
 
-//TODO: pass the pointer to the output as an argument, leave the result for success/error signalling
-uint8_t sx1255_read_reg(uint8_t addr)
+int sx1255_read_reg_checked(uint8_t addr, uint8_t *val)
 {
-    if (fd < 0)
-    {
-        perror("sx1255_read_reg: open");
-        return 0;
-    }
+    if (!spi_ready(__func__) || val == NULL)
+        return -1;
+
     uint8_t tx[2] = {addr & ~(1 << 7), 0};
     uint8_t rx[2] = {0, 0};
     struct spi_ioc_transfer tr = {
@@ -158,10 +169,29 @@ uint8_t sx1255_read_reg(uint8_t addr)
     if (ioctl(fd, SPI_IOC_MESSAGE(1), &tr) < 0)
     {
         perror("sx1255_read_reg: ioctl");
-        return 0;
+        return -1;
     }
 
-    return rx[1];
+    *val = rx[1];
+    return 0;
+}
+
+uint8_t sx1255_read_reg(uint8_t addr)
+{
+    uint8_t val;
+    return (sx1255_read_reg_checked(addr, &val) == 0) ? val : 0;
+}
+
+// Read-modify-write of the bits in 'mask'. Nothing is written when the read
+// fails, a failed read must not turn into a register full of zeros.
+static int update_reg(uint8_t addr, uint8_t mask, uint8_t set)
+{
+    uint8_t val;
+
+    if (sx1255_read_reg_checked(addr, &val) != 0)
+        return -1;
+
+    return sx1255_write_reg(addr, (uint8_t)((val & ~mask) | (set & mask)));
 }
 
 int sx1255_read_reg_seq(uint8_t start_addr, uint8_t* out_seq, uint8_t seq_len)
@@ -171,11 +201,8 @@ int sx1255_read_reg_seq(uint8_t start_addr, uint8_t* out_seq, uint8_t seq_len)
         fprintf(stderr, "sx1255_read_reg_seq: sequence too long (%u > %u)\n", seq_len, SX1255_MAX_SEQ_RW);
         return -1;
     }
-    if (fd < 0)
-    {
-        perror("sx1255_read_reg_seq: open");
+    if (!spi_ready(__func__))
         return -1;
-    }
     uint8_t tx[1 + SX1255_MAX_SEQ_RW] = {start_addr & ~(1 << 7)};
     uint8_t rx[1 + SX1255_MAX_SEQ_RW] = {0};
     struct spi_ioc_transfer tr = {
@@ -194,20 +221,35 @@ int sx1255_read_reg_seq(uint8_t start_addr, uint8_t* out_seq, uint8_t seq_len)
     return 0;
 }
 
-static uint32_t sx1255_freq_to_reg(uint32_t freq)
+// frequency register value for 'freq' in Hz, -1 when it does not fit the
+// 24-bit register (above about 512 MHz with the 32 MHz reference)
+static int32_t sx1255_freq_to_reg(uint32_t freq)
 {
-    return (uint32_t)(((uint64_t)freq * 1048576ULL + SX1255_CLK_FREQ / 2) / SX1255_CLK_FREQ); // 1048576 = 2^20
+    uint64_t val = ((uint64_t)freq * 1048576ULL + SX1255_CLK_FREQ / 2) / SX1255_CLK_FREQ; // 1048576 = 2^20
+
+    if (val > 0xFFFFFF)
+    {
+        fprintf(stderr, "sx1255: frequency %u Hz is above the frequency register range\n", freq);
+        return -1;
+    }
+    return (int32_t)val;
 }
 
 int sx1255_set_rx_freq(uint32_t freq)
 {
-    uint32_t val = sx1255_freq_to_reg(freq);
+    int32_t val = sx1255_freq_to_reg(freq);
+    if (val < 0)
+        return -1;
+
     uint8_t seq[3] = {(val >> 16) & 0xFF, (val >> 8) & 0xFF, val & 0xFF};
     if (sx1255_write_reg_seq(0x01, seq, 3) != 0)
         return -1;
 
     // wait for the new frequency only if the RX PLL is running
-    if (sx1255_read_reg(0x00) & (1 << 1))
+    uint8_t reg_mode;
+    if (sx1255_read_reg_checked(0x00, &reg_mode) != 0)
+        return -1;
+    if (reg_mode & (1 << 1))
         return sx1255_wait_pll_lock(false, true, SX1255_PLL_LOCK_TIMEOUT_US);
 
     return 0;
@@ -215,13 +257,19 @@ int sx1255_set_rx_freq(uint32_t freq)
 
 int sx1255_set_tx_freq(uint32_t freq)
 {
-    uint32_t val = sx1255_freq_to_reg(freq);
+    int32_t val = sx1255_freq_to_reg(freq);
+    if (val < 0)
+        return -1;
+
     uint8_t seq[3] = {(val >> 16) & 0xFF, (val >> 8) & 0xFF, val & 0xFF};
     if (sx1255_write_reg_seq(0x04, seq, 3) != 0)
         return -1;
 
     // wait for the new frequency only if the TX PLL is running
-    if (sx1255_read_reg(0x00) & (1 << 2))
+    uint8_t reg_mode;
+    if (sx1255_read_reg_checked(0x00, &reg_mode) != 0)
+        return -1;
+    if (reg_mode & (1 << 2))
         return sx1255_wait_pll_lock(true, false, SX1255_PLL_LOCK_TIMEOUT_US);
 
     return 0;
@@ -269,25 +317,30 @@ int8_t sx1255_set_rate(sx1255_rate_t rate)
 
     // RX ADC bandwidth (bits 7-5) and analog roofing filter (bits 1-0),
     // the ADC trim (bits 4-2) is kept
-    uint8_t rxfe2 = sx1255_read_reg(0x0D);
-    rxfe2 = (rxfe2 & 0x1C) | (uint8_t)(adc_bw << 5) | pga_bw;
-    sx1255_write_reg(0x0D, rxfe2);
+    if (update_reg(0x0D, 0xE3, (uint8_t)(adc_bw << 5) | pga_bw) != 0)
+        return -1;
 
     // TX FIR-DAC taps: 24 + 8 * dac_bw
-    sx1255_write_reg(0x0B, dac_bw);
+    if (sx1255_write_reg(0x0B, dac_bw) != 0)
+        return -1;
 
     // interpolation/decimation factor = mant * 3^m * 2^n
-    sx1255_write_reg(0x13, (0 << 7) | (0 << 6) | (n << 3) | (1 << 2));
+    if (sx1255_write_reg(0x13, (0 << 7) | (0 << 6) | (n << 3) | (1 << 2)) != 0)
+        return -1;
 
     // mode B2, XTAL/CLK_OUT division factor=2^div
-    sx1255_write_reg(0x12, (2 << 4) | div);
+    if (sx1255_write_reg(0x12, (2 << 4) | div) != 0)
+        return -1;
 
     // The settling time of the I2S status flag is not specified in the
     // datasheet. Keep the 10 ms the register functions used to add here.
     usleep(SX1255_RATE_SETTLE_US);
 
-    // return i2s status flag
-    return (sx1255_read_reg(0x13) & (1 << 1)) >> 1;
+    // I2S status flag: 0 = no error, 1 = error, I2S (IISM) off
+    uint8_t stat;
+    if (sx1255_read_reg_checked(0x13, &stat) != 0)
+        return -1;
+    return (stat >> 1) & 1;
 }
 
 // Internal GPIO initialization
@@ -307,6 +360,7 @@ static int gpio_init(void)
     {
         perror("Error creating line settings");
         gpiod_chip_close(chip_v2);
+        chip_v2 = NULL;
         return -1;
     }
     // Configure the settings for our output pin
@@ -320,6 +374,7 @@ static int gpio_init(void)
         perror("Error creating line config");
         gpiod_line_settings_free(settings);
         gpiod_chip_close(chip_v2);
+        chip_v2 = NULL;
         return -1;
     }
     // Add the settings for our specific line (by offset) to the config
@@ -331,6 +386,7 @@ static int gpio_init(void)
         gpiod_line_config_free(line_cfg);
         gpiod_line_settings_free(settings);
         gpiod_chip_close(chip_v2);
+        chip_v2 = NULL;
         return -1;
     }
 
@@ -342,6 +398,7 @@ static int gpio_init(void)
         gpiod_line_config_free(line_cfg);
         gpiod_line_settings_free(settings);
         gpiod_chip_close(chip_v2);
+        chip_v2 = NULL;
         return -1;
     }
     gpiod_request_config_set_consumer(req_cfg, "sx1255-reset");
@@ -359,6 +416,7 @@ static int gpio_init(void)
         fprintf(stderr, "Error requesting GPIO lines for pin %d: %s\n",
                 rst_pin_offset, strerror(errno));
         gpiod_chip_close(chip_v2);
+        chip_v2 = NULL;
         return -1;
     }
     return 0;
@@ -392,12 +450,19 @@ void sx1255_cleanup(void)
         chip_v2 = NULL;
     }
 
-    close(fd);
+    if (fd >= 0)
+    {
+        close(fd);
+        fd = -1;
+    }
 }
 
 // Public API implementation
 int sx1255_init(const char* spi_dev, const char* gpio_chip, int reset_pin)
 {
+    // a second init starts from scratch instead of leaking the first one
+    sx1255_cleanup();
+
     spi_device = spi_dev;
     gpio_chip_path = gpio_chip;
     rst_pin_offset = reset_pin;
@@ -410,6 +475,7 @@ int sx1255_init(const char* spi_dev, const char* gpio_chip, int reset_pin)
     if (gpio_init() != 0)
     {
         fprintf(stderr, "Can not initialize RST pin\n");
+        sx1255_cleanup();
         return -1;
     }
 
@@ -422,6 +488,11 @@ int sx1255_init(const char* spi_dev, const char* gpio_chip, int reset_pin)
 
 int sx1255_reset(void)
 {
+    if (rst_line_request == NULL)
+    {
+        fprintf(stderr, "sx1255_reset: SX1255 not initialized\n");
+        return -1;
+    }
     if (rst(1) != 0)
         return -1;
     usleep(SX1255_RESET_PULSE_US);
@@ -436,10 +507,9 @@ uint8_t sx1255_get_chip_version(void)
     return sx1255_read_reg(0x07);
 }
 
-void sx1255_set_lna_gain(uint8_t gain_db)
+int sx1255_set_lna_gain(uint8_t gain_db)
 {
     uint8_t lna_gain;
-    uint8_t val;
 
     if (gain_db > 45)
     {
@@ -466,16 +536,12 @@ void sx1255_set_lna_gain(uint8_t gain_db)
         lna_gain = 6;
     }
 
-    val = sx1255_read_reg(0x0C);
-    val &= (uint8_t)~(0xE0);
-    val |= lna_gain << 5;
-    sx1255_write_reg(0x0C, val);
+    return update_reg(0x0C, 0xE0, (uint8_t)(lna_gain << 5));
 }
 
-void sx1255_set_pga_gain(uint8_t gain_db)
+int sx1255_set_pga_gain(uint8_t gain_db)
 {
     uint8_t pga_gain;
-    uint8_t val;
 
     if (gain_db <= 30)
     {
@@ -486,16 +552,12 @@ void sx1255_set_pga_gain(uint8_t gain_db)
         pga_gain = 15;
     }
 
-    val = sx1255_read_reg(0x0C);
-    val &= (uint8_t)~(0x1E);
-    val |= pga_gain << 1;
-    sx1255_write_reg(0x0C, val);
+    return update_reg(0x0C, 0x1E, (uint8_t)(pga_gain << 1));
 }
 
-void sx1255_set_dac_gain(int8_t gain_db)
+int sx1255_set_dac_gain(int8_t gain_db)
 {
     uint8_t dac_gain;
-    uint8_t val;
 
     if (gain_db == 0)
     {
@@ -518,16 +580,12 @@ void sx1255_set_dac_gain(int8_t gain_db)
         dac_gain = 2; // default -3 dB
     }
 
-    val = sx1255_read_reg(0x08);
-    val &= (uint8_t)0x0F;
-    val |= (uint8_t)dac_gain << 4;
-    sx1255_write_reg(0x08, val);
+    return update_reg(0x08, 0xF0, (uint8_t)(dac_gain << 4));
 }
 
-void sx1255_set_mixer_gain(float gain_db)
+int sx1255_set_mixer_gain(float gain_db)
 {
     uint8_t mix_gain;
-    uint8_t val;
 
     if (gain_db >= -37.5 && gain_db <= -7.5)
     {
@@ -539,16 +597,12 @@ void sx1255_set_mixer_gain(float gain_db)
         mix_gain = 0x0E; // default -9.5 dB
     }
 
-    val = sx1255_read_reg(0x08);
-    val &= (uint8_t)0xF0;
-    val |= (uint8_t)mix_gain;
-    sx1255_write_reg(0x08, val);
+    return update_reg(0x08, 0x0F, mix_gain);
 }
 
-void sx1255_set_rx_pll_bw(uint16_t bw_khz)
+int sx1255_set_rx_pll_bw(uint16_t bw_khz)
 {
     uint8_t pll_bw;
-    uint8_t val;
 
     if (bw_khz >= 75 && bw_khz <= 300)
     {
@@ -559,16 +613,12 @@ void sx1255_set_rx_pll_bw(uint16_t bw_khz)
         pll_bw = 0; // default 75 kHz
     }
 
-    val = sx1255_read_reg(0x0E);
-    val &= (uint8_t)~(0x06);
-    val |= (uint8_t)pll_bw << 1;
-    sx1255_write_reg(0x0E, val);
+    return update_reg(0x0E, 0x06, (uint8_t)(pll_bw << 1));
 }
 
-void sx1255_set_tx_pll_bw(uint16_t bw_khz)
+int sx1255_set_tx_pll_bw(uint16_t bw_khz)
 {
     uint8_t pll_bw;
-    uint8_t val;
 
     if (bw_khz >= 75 && bw_khz <= 300)
     {
@@ -579,114 +629,63 @@ void sx1255_set_tx_pll_bw(uint16_t bw_khz)
         pll_bw = 0; // default 75 kHz
     }
 
-    val = sx1255_read_reg(0x0A);
-    val &= (uint8_t)~(0x60);
-    val |= (uint8_t)pll_bw << 5;
-    sx1255_write_reg(0x0A, val);
+    return update_reg(0x0A, 0x60, (uint8_t)(pll_bw << 5));
 }
 
-void sx1255_enable_tx(bool enable)
+int sx1255_enable_tx(bool enable)
 {
-    uint8_t val = sx1255_read_reg(0x00);
+    if (!enable)
+        return update_reg(0x00, (1 << 2) | (1 << 3), 0);
 
-    if (enable)
+    // TX front-end and PLL first, the PA driver only once the PLL is
+    // locked, so nothing is emitted while the PLL is still settling
+    if (update_reg(0x00, 1 << 2, 1 << 2) != 0)
+        return -1;
+
+    if (sx1255_wait_pll_lock(true, false, SX1255_PLL_LOCK_TIMEOUT_US) != 0)
     {
-        // TX front-end and PLL first, the PA driver only once the PLL is
-        // locked, so nothing is emitted while the PLL is still settling
-        val |= (uint8_t)(1 << 2);
-        sx1255_write_reg(0x00, val);
-
-        if (sx1255_wait_pll_lock(true, false, SX1255_PLL_LOCK_TIMEOUT_US) != 0)
-        {
-            fprintf(stderr, "sx1255_enable_tx: TX PLL not locked, PA driver left off\n");
-            return;
-        }
-
-        val |= (uint8_t)(1 << 3);
-    }
-    else
-    {
-        val &= (uint8_t)~((1 << 2) | (1 << 3));
+        fprintf(stderr, "sx1255_enable_tx: TX PLL not locked, PA driver left off\n");
+        return -1;
     }
 
-    sx1255_write_reg(0x00, val);
+    return update_reg(0x00, 1 << 3, 1 << 3);
 }
 
-void sx1255_enable_tx_pa(bool enable)
+int sx1255_enable_tx_pa(bool enable)
 {
-    uint8_t val = sx1255_read_reg(0x00);
-    
-    if (enable)
-    {
-        val |= (uint8_t)(1 << 3);
-    }
-    else
-    {
-        val &= (uint8_t)~(1 << 3);
-    }
-    
-    sx1255_write_reg(0x00, val);
+    return update_reg(0x00, 1 << 3, enable ? (1 << 3) : 0);
 }
 
-void sx1255_enable_tx_frontend(bool enable)
+int sx1255_enable_tx_frontend(bool enable)
 {
-    uint8_t val = sx1255_read_reg(0x00);
-    
-    if (enable)
-    {
-        val |= (uint8_t)(1 << 2);
-    }
-    else
-    {
-        val &= (uint8_t)~(1 << 2);
-    }
-    
-    sx1255_write_reg(0x00, val);
+    if (update_reg(0x00, 1 << 2, enable ? (1 << 2) : 0) != 0)
+        return -1;
 
-    if (enable)
-        sx1255_wait_pll_lock(true, false, SX1255_PLL_LOCK_TIMEOUT_US);
+    return enable ? sx1255_wait_pll_lock(true, false, SX1255_PLL_LOCK_TIMEOUT_US) : 0;
 }
 
-void sx1255_enable_rx(bool enable)
+int sx1255_enable_rx(bool enable)
 {
-    uint8_t val = sx1255_read_reg(0x00);
-    
-    if (enable)
-    {
-        val |= (uint8_t)(1 << 1);
-    }
-    else
-    {
-        val &= (uint8_t)~(1 << 1);
-    }
-    
-    sx1255_write_reg(0x00, val);
+    if (update_reg(0x00, 1 << 1, enable ? (1 << 1) : 0) != 0)
+        return -1;
 
-    if (enable)
-        sx1255_wait_pll_lock(false, true, SX1255_PLL_LOCK_TIMEOUT_US);
+    return enable ? sx1255_wait_pll_lock(false, true, SX1255_PLL_LOCK_TIMEOUT_US) : 0;
 }
 
-void sx1255_enable_rf_loopback(bool enable)
+int sx1255_enable_rf_loopback(bool enable)
 {
-    uint8_t val = sx1255_read_reg(0x10);
-    
-    if (enable)
-    {
-        val |= (uint8_t)(1 << 2);
-    }
-    else
-    {
-        val &= (uint8_t)~(1 << 2);
-    }
-    
-    sx1255_write_reg(0x10, val);
+    return update_reg(0x10, 1 << 2, enable ? (1 << 2) : 0);
 }
 
-void sx1255_get_pll_status(bool* tx_locked, bool* rx_locked)
+int sx1255_get_pll_status(bool* tx_locked, bool* rx_locked)
 {
-    uint8_t val = sx1255_read_reg(0x11);
+    uint8_t val = 0;
+    int ret = sx1255_read_reg_checked(0x11, &val);
+
+    // reported as unlocked when the read fails
     if (tx_locked) *tx_locked = (val & (1 << 0)) != 0;
     if (rx_locked) *rx_locked = (val & (1 << 1)) != 0;
+    return ret;
 }
 
 int sx1255_wait_pll_lock(bool tx, bool rx, uint32_t timeout_us)
@@ -700,7 +699,8 @@ int sx1255_wait_pll_lock(bool tx, bool rx, uint32_t timeout_us)
     while (1)
     {
         bool tx_locked = false, rx_locked = false;
-        sx1255_get_pll_status(&tx_locked, &rx_locked);
+        if (sx1255_get_pll_status(&tx_locked, &rx_locked) != 0)
+            return -1;
         if ((!tx || tx_locked) && (!rx || rx_locked))
             return 0;
 

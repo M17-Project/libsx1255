@@ -47,6 +47,12 @@ sx1255_cleanup();
 
 ## API Functions
 
+The header (`sx1255.h`) documents every function with its units, ranges and
+return values. Functions returning `int` give 0 on success and -1 on an error
+(SPI or GPIO failure, library not initialized, frequency out of range). The
+setters read a register before changing some of its bits and write nothing if
+that read fails. The library drives one chip and is not thread safe.
+
 ### Initialization
 - `sx1255_init()` - Initialize SPI and GPIO
 - `sx1255_cleanup()` - Release resources
@@ -69,11 +75,15 @@ sx1255_cleanup();
 
 ### Path Control
 - `sx1255_enable_rx()` - Enable/disable RX path
-- `sx1255_enable_tx()` - Enable/disable TX path
+- `sx1255_enable_tx()` - Enable/disable TX path (PA driver only after the TX PLL locks)
+- `sx1255_enable_tx_frontend()`, `sx1255_enable_tx_pa()` - TX front end and PA driver separately
+- `sx1255_enable_rf_loopback()` - Internal TX to RX loopback
 
 ### Low-level Access
-- `sx1255_read_reg()` - Read register
+- `sx1255_read_reg_checked()` - Read register, reports read errors
+- `sx1255_read_reg()` - Read register (returns 0 on an error)
 - `sx1255_write_reg()` - Write register
+- `sx1255_read_reg_seq()`, `sx1255_write_reg_seq()` - Read or write consecutive registers
 
 ### Status
 - `sx1255_get_pll_status()` - Get PLL lock status
