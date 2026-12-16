@@ -131,6 +131,32 @@ int sx1255_enable_rx(bool enable);
 
 int sx1255_enable_rf_loopback(bool enable);  // internal TX to RX loopback
 
+// ---- Fast T/R switching ----
+
+// Bits of the mode register (RegMode, 0x00)
+#define SX1255_MODE_REF    (1 << 0) // PDS and oscillator
+#define SX1255_MODE_RX     (1 << 1) // RX front end and RX PLL
+#define SX1255_MODE_TX     (1 << 2) // TX front end and TX PLL
+#define SX1255_MODE_DRIVER (1 << 3) // PA driver
+
+// Write the whole mode register: one SPI transfer, no read back and no
+// wait. The RX and TX parts have their own PLLs, so a half-duplex radio
+// can keep the TX PLL locked all the time (SX1255_MODE_TX set in receive)
+// and switch with one write each way:
+//
+//   receive:  SX1255_MODE_REF | SX1255_MODE_RX | SX1255_MODE_TX
+//   transmit: SX1255_MODE_REF | SX1255_MODE_TX | SX1255_MODE_DRIVER
+//             (add SX1255_MODE_RX to keep the receiver running)
+//
+// The caller is responsible for the PLL lock: check sx1255_get_pll_status()
+// once after the set-up, or call sx1255_wait_pll_lock() after the write.
+int sx1255_set_mode(uint8_t mode);
+int sx1255_get_mode(uint8_t *mode);
+
+// SPI clock in Hz for all later transfers. The default is 500 kHz; the
+// chip accepts up to 10 MHz (datasheet Rev 3.1, section 2.4.5).
+int sx1255_set_spi_speed(uint32_t hz);
+
 // ---- Status ----
 
 // Current PLL lock flags. On a read error both are reported unlocked and

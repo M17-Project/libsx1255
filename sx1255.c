@@ -672,6 +672,31 @@ int sx1255_enable_rx(bool enable)
     return enable ? sx1255_wait_pll_lock(false, true, SX1255_PLL_LOCK_TIMEOUT_US) : 0;
 }
 
+int sx1255_set_mode(uint8_t mode_bits)
+{
+    return sx1255_write_reg(0x00, mode_bits & 0x0F);
+}
+
+int sx1255_get_mode(uint8_t *mode_bits)
+{
+    return sx1255_read_reg_checked(0x00, mode_bits);
+}
+
+int sx1255_set_spi_speed(uint32_t hz)
+{
+    if (hz == 0 || hz > 10000000U)
+        return -1;
+    speed = hz;
+    if (fd < 0)
+        return 0; // used by the next sx1255_init()
+    if (ioctl(fd, SPI_IOC_WR_MAX_SPEED_HZ, &speed) == -1)
+    {
+        perror("sx1255_set_spi_speed: ioctl");
+        return -1;
+    }
+    return 0;
+}
+
 int sx1255_enable_rf_loopback(bool enable)
 {
     return update_reg(0x10, 1 << 2, enable ? (1 << 2) : 0);

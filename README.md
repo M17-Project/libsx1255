@@ -79,6 +79,26 @@ that read fails. The library drives one chip and is not thread safe.
 - `sx1255_enable_tx_frontend()`, `sx1255_enable_tx_pa()` - TX front end and PA driver separately
 - `sx1255_enable_rf_loopback()` - Internal TX to RX loopback
 
+### Fast T/R Switching
+- `sx1255_set_mode()` - Write the whole mode register in one SPI transfer (`SX1255_MODE_REF`, `_RX`, `_TX`, `_DRIVER`), without read back or wait
+- `sx1255_get_mode()` - Read the mode register
+- `sx1255_set_spi_speed()` - SPI clock for later transfers (default 500 kHz, the chip accepts up to 10 MHz)
+
+The RX and TX parts have their own PLLs. A half-duplex radio can keep the TX PLL
+locked all the time and switch with one write each way:
+
+```c
+// receive: TX front end stays on, PA driver off
+sx1255_set_mode(SX1255_MODE_REF | SX1255_MODE_RX | SX1255_MODE_TX);
+sx1255_wait_pll_lock(false, true, SX1255_PLL_LOCK_TIMEOUT_US);
+
+// transmit: receiver off, PA driver on (check the TX PLL lock first)
+sx1255_set_mode(SX1255_MODE_REF | SX1255_MODE_TX | SX1255_MODE_DRIVER);
+```
+
+Measured on LinHT (i.MX93, spidev): one transfer takes 65 us at 500 kHz and 34 us at
+4 MHz, and the RX PLL reports lock about 80 us after the mode write (worst 200 us).
+
 ### Low-level Access
 - `sx1255_read_reg_checked()` - Read register, reports read errors
 - `sx1255_read_reg()` - Read register (returns 0 on an error)
